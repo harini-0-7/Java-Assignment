@@ -1,0 +1,360 @@
+package javaaa.java;
+import java.util.*;
+import java.time.*;
+// ---------- Domain ----------
+enum LoanStatus { LISTED, PARTIALLY_FUNDED, FUNDED, DISBURSED, CLOSED }
+class Borrower {
+ private final String borrowerId;
+ private String name;
+ private String region;
+ private int creditScore;
+ private final List<Loan> activeLoans = new ArrayList<>();
+ public Borrower(String borrowerId, String name, String region, int
+creditScore) {
+ this.borrowerId = borrowerId;
+ this.name = name;
+ this.region = region;
+ this.creditScore = creditScore;
+ }
+ // getters/setters
+ public String getBorrowerId() { return borrowerId; }
+ public String getName() { return name; }
+ public void setName(String name) { this.name = name; }
+ public String getRegion() { return region; }
+ public void setRegion(String region) { this.region = region; }
+ public int getCreditScore() { return creditScore; }
+ public void setCreditScore(int creditScore) { this.creditScore = creditScore;
+}
+ public List<Loan> getActiveLoans() { return
+Collections.unmodifiableList(activeLoans); }
+ void addLoan(Loan l){ activeLoans.add(l); }
+ @Override public String toString(){
+ return borrowerId + " | " + name + " ("+region+") cs:"+creditScore+"
+active:"+activeLoans.size();
+ }
+}
+class Lender {
+ private final String lenderId;
+ private String name;
+ private double walletBalance;
+ private final Map<String, Double> portfolio = new HashMap<>(); // loanId ->
+amount
+ public Lender(String id, String name, double walletBalance) {
+ this.lenderId = id; this.name = name; this.walletBalance = walletBalance;
+ }
+ // getters/setters
+ public String getLenderId(){ return lenderId; }
+ public String getName(){ return name; }
+ public void setName(String n){ name = n; }
+ public double getWalletBalance(){ return walletBalance; }
+ public Map<String, Double> getPortfolio(){ return
+Collections.unmodifiableMap(portfolio); }
+ boolean debit(double amount){
+ if(amount <= 0 || amount > walletBalance) return false;
+ walletBalance -= amount; return true;
+ }
+ void credit(double amount){ walletBalance += amount; }
+ void addHolding(String loanId, double amt){ portfolio.merge(loanId, amt,
+Double::sum); }
+ @Override public String toString(){
+ return lenderId + " | " + name + " | wallet ₹" + String.format("%.2f",
+walletBalance)
+ + " | holdings " + portfolio.size();
+ }
+}
+// ---------- Loans ----------
+abstract class Loan {
+ protected final String loanId;
+ protected final Borrower borrower;
+ protected final double principal;
+ protected final double annualRate; // e.g., 0.15 = 15%
+ protected final int tenureMonths;
+ protected double fundedAmount = 0.0;
+ protected LoanStatus status = LoanStatus.LISTED;
+ protected LocalDate disbursedOn;
+ protected double outstanding; // principal outstanding
+ protected final List<String> events = new ArrayList<>();
+ public Loan(String loanId, Borrower borrower, double principal, double
+annualRate, int tenureMonths) {
+ this.loanId = loanId; this.borrower = borrower; this.principal =
+principal;
+ this.annualRate = annualRate; this.tenureMonths = tenureMonths;
+ this.outstanding = principal;
+ borrower.addLoan(this);
+ events.add("Listed "+LocalDate.now()+" Principal ₹"+principal);
+ }
+ public String getLoanId(){ return loanId; }
+ public Borrower getBorrower(){ return borrower; }
+ public double getPrincipal(){ return principal; }
+ public double getAnnualRate(){ return annualRate; }
+ public int getTenureMonths(){ return tenureMonths; }
+ public double getFundedAmount(){ return fundedAmount; }
+ public LoanStatus getStatus(){ return status; }
+ public double getOutstanding(){ return outstanding; }
+ // --- Overloaded funding methods ---
+ public boolean fundLoan(Lender lender, double amount){
+if(status == LoanStatus.DISBURSED || status == LoanStatus.CLOSED) return
+false;
+ if(amount <= 0) return false;
+ double room = principal - fundedAmount;
+ double invest = Math.min(room, amount);
+ if(!lender.debit(invest)) return false;
+ fundedAmount += invest;
+ lender.addHolding(loanId, invest);
+ status = (fundedAmount >= principal) ? LoanStatus.FUNDED :
+LoanStatus.PARTIALLY_FUNDED;
+ events.add("Funded ₹"+String.format("%.2f", invest)+" by
+"+lender.getName());
+ return true;
+ }
+ public boolean fundLoan(Lender lender, int percentOfPrincipal){
+ double amount = principal * Math.max(0, Math.min(100, percentOfPrincipal))
+/ 100.0;
+ return fundLoan(lender, amount);
+ }
+ public boolean disburse(){
+ if(status != LoanStatus.FUNDED) return false;
+ status = LoanStatus.DISBURSED;
+ disbursedOn = LocalDate.now();
+ events.add("Disbursed on "+disbursedOn);
+ return true;
+ }
+ // repayment: borrower paying amount; interest allocation simplified
+ public boolean repay(double amount){
+ if(status != LoanStatus.DISBURSED) return false;
+ if(amount <= 0) return false;
+ double interestDue = monthlyInterestDue();
+ double towardInterest = Math.min(interestDue, amount);
+ double towardPrincipal = amount - towardInterest;
+ outstanding = Math.max(0, outstanding - towardPrincipal);
+ if(outstanding == 0) status = LoanStatus.CLOSED;
+ events.add("Repay ₹"+String.format("%.2f", amount)+"
+(I:"+String.format("%.2f", towardInterest)+
+ ", P:"+String.format("%.2f", towardPrincipal)+") remaining
+₹"+String.format("%.2f", outstanding));
+ return true;
+ }
+ protected double monthlyInterestDue(){
+ return outstanding * (annualRate/12.0);
+ }
+ // --- Overridden by loan types ---
+ public abstract List<String> loanSchedule();
+ // Expected total interest (very simplified) — demonstrates polymorphism hook
+ public abstract double expectedTotalInterest();
+ @Override public String toString(){
+ return loanId+" | "+getClass().getSimpleName()+" |
+₹"+String.format("%.2f", principal)+
+ " @"+String.format("%.2f", annualRate*100)+"% | "+tenureMonths+"m
+| funded ₹"+
+ String.format("%.2f", fundedAmount)+" | status "+status+" | out
+₹"+String.format("%.2f", outstanding);
+ }
+}
+class EducationLoan extends Loan {
+ public EducationLoan(String loanId, Borrower b, double p, double rate, int
+months) {
+ super(loanId,b,p,rate,months);
+ }
+ // Interest-only during course, bullet principal at end
+ @Override public List<String> loanSchedule(){
+ List<String> s = new ArrayList<>();
+ for(int m=1;m<=tenureMonths-1;m++){
+ s.add("M"+m+": Interest-only ₹"+String.format("%.2f",
+principal*(annualRate/12.0)));
+ }
+ s.add("M"+tenureMonths+": Interest ₹"+
+ String.format("%.2f", principal*(annualRate/12.0))+" + Principal
+₹"+String.format("%.2f", principal));
+ return s;
+ }
+ @Override public double expectedTotalInterest(){
+ return principal*(annualRate/12.0)*tenureMonths;
+ }
+}
+class BusinessLoan extends Loan {
+ public BusinessLoan(String loanId, Borrower b, double p, double rate, int
+months) {
+ super(loanId,b,p,rate,months);
+ }
+ // EMI (approx) — straight-line simple approximation (not full amortization)
+ @Override public List<String> loanSchedule(){
+ List<String> s = new ArrayList<>();
+ double principalPart = principal/tenureMonths;
+ for(int m=1;m<=tenureMonths;m++){
+ double remaining = principal - principalPart*(m-1);
+ double interest = remaining*(annualRate/12.0);
+ s.add("M"+m+": Interest ₹"+String.format("%.2f", interest)+" +
+Principal ₹"+String.format("%.2f", principalPart));
+ }
+ return s;
+ }
+ @Override public double expectedTotalInterest(){
+ // average balance ~ principal/2 for straight-line principal
+ return (principal/2.0)*(annualRate)*(tenureMonths/12.0);
+ }
+}
+// ---------- Service Layer
+ class LendingService {
+ private final Map<String, Borrower> borrowers = new HashMap<>();
+ private final Map<String, Lender> lenders = new HashMap<>();
+ private final Map<String, Loan> loans = new HashMap<>();
+ public Borrower registerBorrower(String id, String name, String region, int
+score){
+ Borrower b = new Borrower(id, name, region, score);
+ borrowers.put(id, b);
+ return b;
+ }
+ public Lender registerLender(String id, String name, double wallet){
+ Lender l = new Lender(id, name, wallet);
+ lenders.put(id, l);
+ return l;
+ }
+ public Loan listEducationLoan(String id, String borrowerId, double p, double
+rate, int months){
+ Borrower b = borrowers.get(borrowerId);
+ Loan loan = new EducationLoan(id, b, p, rate, months);
+ loans.put(id, loan);
+ return loan;
+ }
+ public Loan listBusinessLoan(String id, String borrowerId, double p, double
+rate, int months){
+ Borrower b = borrowers.get(borrowerId);
+ Loan loan = new BusinessLoan(id, b, p, rate, months);
+ loans.put(id, loan);
+ return loan;
+ }
+ public boolean fund(String lenderId, String loanId, double amount){
+ return lenders.get(lenderId) != null
+ && loans.get(loanId) != null
+ && loans.get(loanId).fundLoan(lenders.get(lenderId), amount);
+ }
+ public boolean fundPercent(String lenderId, String loanId, int percent){
+ return lenders.get(lenderId) != null
+ && loans.get(loanId) != null
+ && loans.get(loanId).fundLoan(lenders.get(lenderId), percent);
+ }
+ public boolean disburse(String loanId){ return loans.get(loanId).disburse(); }
+ public boolean repay(String loanId, double amt){ return
+loans.get(loanId).repay(amt); }
+ public List<Loan> getAllLoans(){ return new ArrayList<>(loans.values()); }
+ public List<Lender> getAllLenders(){ return new ArrayList<>(lenders.values());
+}
+ public List<Borrower> getAllBorrowers(){ return new
+ArrayList<>(borrowers.values()); }
+ // Polymorphism: compute expected ROI over mixed loan types
+ public double expectedPortfolioInterest(){
+ return
+loans.values().stream().mapToDouble(Loan::expectedTotalInterest).sum();
+}
+}
+// ---------- Console App ----------
+public class LendingAppMain {
+ private static final Scanner sc = new Scanner(System.in);
+ private static final LendingService service = new LendingService();
+ public static void main(String[] args) {
+ seed(); // quick demo data
+ System.out.println("=== Micro-Lending Console ===");
+ while (true) {
+ System.out.println("\n1) Register Borrower 2) Register Lender 3)
+List Loans 4) Fund 5) Disburse" +
+ " 6) Repay 7) Summaries 8) Schedules 0) Exit");
+ System.out.print("Choose: ");
+ String ch = sc.nextLine().trim();
+ switch (ch) {
+ case "1" -> registerBorrower();
+ case "2" -> registerLender();
+ case "3" -> listLoans();
+ case "4" -> fundMenu();
+ case "5" -> disburseMenu();
+ case "6" -> repayMenu();
+ case "7" -> summaries();
+ case "8" -> showSchedules();
+ case "0" -> { System.out.println("Bye!"); return; }
+ default -> System.out.println("Invalid.");
+ }
+ }
+ }
+ private static void registerBorrower(){
+ System.out.print("BorrowerId Name Region CreditScore: ");
+ String[] t = sc.nextLine().trim().split("\\s+");
+ if(t.length<4){ System.out.println("Need 4 fields."); return; }
+ service.registerBorrower(t[0], t[1], t[2], Integer.parseInt(t[3]));
+ System.out.println("Borrower registered.");
+ }
+ private static void registerLender(){
+ System.out.print("LenderId Name Wallet: ");
+ String[] t = sc.nextLine().trim().split("\\s+");
+ if(t.length<3){ System.out.println("Need 3 fields."); return; }
+ service.registerLender(t[0], t[1], Double.parseDouble(t[2]));
+ System.out.println("Lender registered.");
+ }
+ private static void listLoans(){
+ System.out.println("-- Loans --");
+ for(Loan l : service.getAllLoans()) System.out.println(l);
+ }
+ private static void fundMenu(){
+ System.out.print("LenderId LoanId amount or % (e.g., 5000 or 25%): ");
+ String line = sc.nextLine().trim();
+ String[] t = line.split("\\s+");
+ if(t.length<3){ System.out.println("Need 3 fields."); return; }
+ String lenderId = t[0], loanId = t[1], amt = t[2];
+ boolean ok;
+ if(amt.endsWith("%")){
+ ok = service.fundPercent(lenderId, loanId,
+ Integer.parseInt(amt.substring(0, amt.length()-1)));
+ }else{
+ ok = service.fund(lenderId, loanId, Double.parseDouble(amt));
+ }
+ System.out.println(ok? "Funded." : "Funding failed.");
+ }
+ private static void disburseMenu(){
+ System.out.print("LoanId to disburse: ");
+ String id = sc.nextLine().trim();
+ System.out.println(service.disburse(id)? "Disbursed." : "Not disbursed
+(must be fully funded).");
+ }
+ private static void repayMenu(){
+ System.out.print("LoanId Amount: ");
+ String[] t = sc.nextLine().trim().split("\\s+");
+ if(t.length<2){ System.out.println("Need 2 fields."); return; }
+ System.out.println(service.repay(t[0], Double.parseDouble(t[1]))?
+"Repayment recorded." : "Repay failed.");
+ }
+ private static void summaries(){
+ System.out.println("-- Borrowers --");
+ service.getAllBorrowers().forEach(System.out::println);
+ System.out.println("-- Lenders --");
+ service.getAllLenders().forEach(System.out::println);
+ System.out.println("-- Loans (Outstanding & Status) --");
+ service.getAllLoans().forEach(System.out::println);
+ double exp = service.expectedPortfolioInterest();
+ System.out.println("Polymorphic Expected Portfolio Interest (all loans):
+₹"+String.format("%.2f", exp));
+ }
+ private static void showSchedules(){
+ for(Loan l: service.getAllLoans()){
+ System.out.println("\nSchedule for "+l.getLoanId()+"
+("+l.getClass().getSimpleName()+"):");
+ l.loanSchedule().forEach(System.out::println);
+ }
+ }
+ // seed data for quick testing
+ private static void seed(){
+ Borrower b1 = service.registerBorrower("B101","Akash","South", 720);
+ Borrower b2 = service.registerBorrower("B102","Meera","West", 680);
+ Lender l1 = service.registerLender("L201","Ravi", 50_000);
+ Lender l2 = service.registerLender("L202","Priya", 80_000);
+ Loan e1 = service.listEducationLoan("LN301", b1.getBorrowerId(), 30_000,
+0.12, 12);
+ Loan biz = service.listBusinessLoan("LN302", b2.getBorrowerId(), 60_000,
+0.18, 10);
+ // demonstrate overloading + status transitions
+ e1.fundLoan(l1, 40); // 40%
+ e1.fundLoan(l2, 20_000); // fixed amount
+ biz.fundLoan(l2, 60_000);
+ e1.disburse();
+ biz.disburse();
+ e1.repay(5000);
+ biz.repay(10000);
+ }
+}
